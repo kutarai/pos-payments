@@ -40,6 +40,13 @@ import zw.co.unipay.payments.terminal.TerminalSnapshot
  * @param electronicPaymentsEnabled false when this terminal has no identity its switch would
  *        recognise. Card, QR and mobile money are then not offered at all and only cash is;
  *        a payment sent under no identity, or a borrowed one, settles to someone.
+ * @param startAt the payment to open straight away, for an application that has already asked
+ *        the customer how they are paying on a list of its own. The flow then never shows its
+ *        method list: where it would have gone back to it (back pressed, a QR or mobile-money
+ *        wait that lapsed or was cut short) it ends with [PaymentOutcome.Cancelled], and the
+ *        application shows its own list again. Null, the default, starts at the method list.
+ *        A start this terminal cannot take (no identity, no card reader) starts at the list,
+ *        which says why.
  */
 @Composable
 fun PaymentFlow(
@@ -50,6 +57,7 @@ fun PaymentFlow(
     convertCurrency: suspend (Money, String) -> Money? = { _, _ -> null },
     cardPaymentEnabled: Boolean = true,
     electronicPaymentsEnabled: Boolean = config.identity.isProvisioned,
+    startAt: PaymentStart? = null,
     onResult: (PaymentOutcome) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -58,7 +66,9 @@ fun PaymentFlow(
     // till reach the new address without a restart.
     val switchClient = remember { SwitchClient { config.identity.endpoint } }
 
-    var screen by remember { mutableStateOf(PaymentStep.MethodSelection) }
+    var screen by remember {
+        mutableStateOf(firstStep(startAt, cardPaymentEnabled = cardPaymentEnabled, electronicPaymentsEnabled = electronicPaymentsEnabled))
+    }
     var network by remember { mutableStateOf(cryptoNetworks.first()) }
 
     DisposableEffect(switchClient) {
@@ -74,6 +84,12 @@ fun PaymentFlow(
         onDismiss()
     }
 
+    // Back to choosing how to pay: this flow's list, or — when the application asked on a list
+    // of its own and opened a payment straight away — that list, by ending here.
+    fun backToMethods() {
+        if (startAt != null) finish(PaymentOutcome.Cancelled) else screen = PaymentStep.MethodSelection
+    }
+
     // The card step used to be its own Activity, where the platform's back press ended the
     // payment. In-composition it would otherwise finish the whole application mid-transaction.
     BackHandler(enabled = true) {
@@ -83,7 +99,7 @@ fun PaymentFlow(
             // Back from a payment step returns to the method list rather than abandoning the
             // sale: a customer who changes their mind about how to pay has not changed their
             // mind about paying.
-            else -> screen = PaymentStep.MethodSelection
+            else -> backToMethods()
         }
     }
 
@@ -140,7 +156,7 @@ fun PaymentFlow(
                     // one method that could still have taken the money was the one the till
                     // then stopped offering.
                     QrPaymentResult.Timeout,
-                    QrPaymentResult.Cancelled -> screen = PaymentStep.MethodSelection
+                    QrPaymentResult.Cancelled -> backToMethods()
                 }
             },
             onDismiss = {},
@@ -168,7 +184,7 @@ fun PaymentFlow(
                     // taking that last way of taking the money off the screen with it.
                     MobileMoneyPaymentResult.Timeout,
                     MobileMoneyPaymentResult.Declined,
-                    MobileMoneyPaymentResult.Cancelled -> screen = PaymentStep.MethodSelection
+                    MobileMoneyPaymentResult.Cancelled -> backToMethods()
                 }
             },
             onDismiss = {},
@@ -180,7 +196,7 @@ fun PaymentFlow(
                 network = chosen
                 screen = PaymentStep.Crypto
             },
-            onBack = { screen = PaymentStep.MethodSelection },
+            onBack = { backToMethods() },
         )
 
         PaymentStep.Crypto -> CryptoPaymentDialog(
@@ -304,7 +320,25 @@ sealed class PaymentOutcome {
     data object Cancelled : PaymentOutcome()
 }
 
-private enum class PaymentStep { MethodSelection, Card, Qr, MobileMoney, CryptoNetwork, Crypto, Cash }
+/** A payment [PaymentFlow] can open straight away, without its method list. */
+enum class PaymentStart { Card, Qr, MobileMoney, Crypto, Cash }
+
+internal enum class PaymentStep { MethodSelection, Card, Qr, MobileMoney, CryptoNetwork, Crypto, Cash }
+
+/**
+ * Where the flow opens. A start the terminal cannot take opens the method list instead, which
+ * shows why ("card reader not connected", or cash alone when the terminal has no identity) —
+ * never a payment screen that cannot finish, nor one that would send money under no identity.
+ */
+internal fun firstStep(start: PaymentStart?, cardPaymentEnabled: Boolean, electronicPaymentsEnabled: Boolean): PaymentStep =
+    when (start) {
+        null -> PaymentStep.MethodSelection
+        PaymentStart.Cash -> PaymentStep.Cash
+        PaymentStart.Card -> if (electronicPaymentsEnabled && cardPaymentEnabled) PaymentStep.Card else PaymentStep.MethodSelection
+        PaymentStart.Qr -> if (electronicPaymentsEnabled) PaymentStep.Qr else PaymentStep.MethodSelection
+        PaymentStart.MobileMoney -> if (electronicPaymentsEnabled) PaymentStep.MobileMoney else PaymentStep.MethodSelection
+        PaymentStart.Crypto -> if (electronicPaymentsEnabled) PaymentStep.CryptoNetwork else PaymentStep.MethodSelection
+    }
 
 /**
  * The card step: runs the driver and turns its result into an outcome. Separate
