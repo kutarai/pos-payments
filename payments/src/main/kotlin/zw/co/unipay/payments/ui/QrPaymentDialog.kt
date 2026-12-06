@@ -86,6 +86,20 @@ private enum class QrFlowState {
 
 private const val TAG = "QrPaymentDialog"
 
+/**
+ * What a QR_PENDING puts on screen: the code the switch minted and sent with it, or — when it
+ * sent none — nothing at all. Never the code this terminal built to prove itself to UniSwitch.
+ */
+internal sealed class QrToDisplay {
+    data class Code(val payload: String) : QrToDisplay()
+    data object NoCode : QrToDisplay()
+
+    companion object {
+        fun from(update: zw.co.unipay.payments.grpc.payment.QrPaymentUpdate): QrToDisplay =
+            update.qrPayload.trim().takeIf { it.isNotEmpty() }?.let(::Code) ?: NoCode
+    }
+}
+
 /** How long APPROVED stays up before the sale is handed back — long enough to be read. */
 private const val APPROVED_DWELL_MS = 1500L
 
@@ -131,21 +145,27 @@ fun QrPaymentDialog(
     val coroutineScope = rememberCoroutineScope()
     var streamJob by remember { mutableStateOf<Job?>(null) }
 
-    // The reference is ours and the payload is the switch's. Both are replaced on a retry:
-    // a fresh reference opens a new session, and the code that belongs to the old one must not
-    // stay on screen where somebody could still scan it.
+    // The reference is ours; the code on screen is the switch's. The till still builds and seals
+    // a code of its own, but only as proof to UniSwitch that the request came from this terminal:
+    // the national QR switch then mints the code the scheme knows — its merchant number, its
+    // signature, its session — and that is the only one a customer may scan. All three are
+    // replaced on a retry: a fresh reference opens a new session, and the code that belongs to
+    // the old one must not stay on screen where somebody could still scan it.
+    var sealedPayload by remember { mutableStateOf("") }
     var qrPayload by remember { mutableStateOf("") }
     var paymentReference by remember { mutableStateOf("") }
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     /**
-     * Opens a new sale: mints the reference, composes the payload and seals it.
+     * Opens a new sale: mints the reference, and composes and seals the payload the switch
+     * checks this terminal by.
      *
-     * It displays nothing. The code reaches the screen only once the switch has acknowledged
-     * it — see [QrFlowState.AWAITING_QR] — so everything here happens before the switch is
-     * asked, and a payload this terminal cannot build or seal costs no round trip to find out.
+     * It displays nothing. What reaches the screen is the code the switch sends back with
+     * QR_PENDING — see [QrFlowState.AWAITING_QR] — so everything here happens before the switch
+     * is asked, and a payload this terminal cannot build or seal costs no round trip to find out.
      */
     fun newSale() {
+        sealedPayload = ""
         qrPayload = ""
         qrBitmap = null
         timedOut = false
@@ -192,8 +212,7 @@ fun QrPaymentDialog(
         }
 
         paymentReference = reference
-        qrPayload = payload
-        qrBitmap = EmvcoQrGenerator.generateBitmap(payload, size = 512)
+        sealedPayload = payload
         flowState = QrFlowState.AWAITING_QR
         Log.d(TAG, "Opening sale: ref=$reference, payload=${payload.length} chars")
     }
@@ -215,9 +234,10 @@ fun QrPaymentDialog(
                     paymentReference = currentRef,
                     currency = amount.currency,
                     amountMinor = (amount.amount * 100).toLong(),
-                    // What is on the screen, sealed. The switch verifies the tag-80 signature
-                    // against this terminal's key before it opens a hold.
-                    qrPayload = qrPayload,
+                    // This terminal's own code, sealed. The switch verifies the tag-80
+                    // signature against this terminal's key before it opens a hold; it is not
+                    // what the customer scans.
+                    qrPayload = sealedPayload,
                     billNumber = receiptNumber,
                     latitude = latitude,
                     longitude = longitude,
@@ -251,9 +271,26 @@ fun QrPaymentDialog(
                         // QR_PENDING — a keepalive, a re-send — a second reset would hand the
                         // customer another thirty seconds each time it arrived, and a wait that
                         // renews itself is one the cashier can never see the end of.
+                        //
+                        // The code shown is the one the switch sent, never this terminal's own:
+                        // the scheme registered the switch's, and a customer who scans any other
+                        // pays into a session that does not exist. A QR_PENDING with no code is
+                        // an ending, not a reason to fall back to ours.
                         QrPaymentStatus.QR_PENDING -> if (flowState == QrFlowState.AWAITING_QR) {
-                            flowState = QrFlowState.DISPLAYING_QR
-                            countdown = PaymentWaits.SWITCH_SECONDS
+                            when (val shown = QrToDisplay.from(update)) {
+                                is QrToDisplay.Code -> {
+                                    qrPayload = shown.payload
+                                    qrBitmap = EmvcoQrGenerator.generateBitmap(shown.payload, size = 512)
+                                    flowState = QrFlowState.DISPLAYING_QR
+                                    countdown = PaymentWaits.SWITCH_SECONDS
+                                }
+                                QrToDisplay.NoCode -> {
+                                    Log.e(TAG, "Switch acknowledged ref=$currentRef with no QR payload")
+                                    streamJob?.cancel()
+                                    failureMessage = "The bank issued no QR code — try again"
+                                    flowState = QrFlowState.FAILED
+                                }
+                            }
                         }
                         // Recorded, not concluded. The hand-off waits a moment so the cashier
                         // can read APPROVED, and a moment spent inside this coroutine is a
