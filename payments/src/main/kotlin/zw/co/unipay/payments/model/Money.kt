@@ -1,6 +1,8 @@
 package zw.co.unipay.payments.model
 
 import kotlinx.serialization.Serializable
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 @Serializable
 data class Money(
@@ -39,8 +41,13 @@ data class Money(
         return String.format("%s %.2f", currency, amount)
     }
     
+    /**
+     * The amount in cents, as the switch and the bank are asked for it: to the nearest cent, half
+     * a cent up, which is also how [format] shows it. Multiplying by 100 and cutting asked for
+     * 19.98 on a bill of 19.99, because a Double holds 19.99 as a hair less.
+     */
     val cents: Long
-        get() = (amount * 100).toLong()
+        get() = BigDecimal.valueOf(amount).movePointRight(2).setScale(0, RoundingMode.HALF_UP).toLong()
     
     override fun compareTo(other: Money): Int {
         require(currency == other.currency) { "Cannot compare different currencies" }

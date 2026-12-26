@@ -106,7 +106,7 @@ internal fun CryptoPaymentDialog(
             identity = identity,
             paymentReference = reference,
             currency = amount.currency,
-            amountMinor = (amount.amount * 100).toLong(),
+            amountMinor = amount.cents,
             billNumber = receiptNumber,
             // Named, never left to the switch to choose. The customer picked the
             // network their wallet is on, and an address issued for another one is

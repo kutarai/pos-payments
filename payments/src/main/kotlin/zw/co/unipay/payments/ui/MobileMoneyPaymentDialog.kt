@@ -95,7 +95,7 @@ fun MobileMoneyPaymentDialog(
                     identity = identity,
                     paymentReference = ref,
                     currency = amount.currency,
-                    amountMinor = (amount.amount * 100).toLong(),
+                    amountMinor = amount.cents,
                     mobileNumber = mobile,
                     latitude = 0.0,
                     longitude = 0.0,

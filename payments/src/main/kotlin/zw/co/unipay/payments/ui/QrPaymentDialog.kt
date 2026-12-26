@@ -233,7 +233,7 @@ fun QrPaymentDialog(
                     identity = identity,
                     paymentReference = currentRef,
                     currency = amount.currency,
-                    amountMinor = (amount.amount * 100).toLong(),
+                    amountMinor = amount.cents,
                     // This terminal's own code, sealed. The switch verifies the tag-80
                     // signature against this terminal's key before it opens a hold; it is not
                     // what the customer scans.
