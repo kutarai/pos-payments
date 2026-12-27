@@ -20,6 +20,14 @@ internal object PaymentWaits {
     const val SWITCH_SECONDS = 30
 
     /**
+     * What a card screen allows on top of [SWITCH_SECONDS] before it lets the cashier leave.
+     *
+     * The deadline is SwitchClient's and starts a moment after the screen's own count, so the
+     * answer - also "no answer" - can come just after the count has reached nought.
+     */
+    const val SWITCH_GRACE_SECONDS = 5
+
+    /**
      * Waiting for a customer to present a card.
      *
      * The backstop, not the normal path: the driver has its own detect window and is expected

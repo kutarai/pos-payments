@@ -3,6 +3,7 @@ package zw.co.unipay.payments.ui
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +23,7 @@ import zw.co.unipay.payments.card.CardFlowUpdate
 import zw.co.unipay.payments.card.CardTransactionType
 import zw.co.unipay.payments.card.CardPaymentDriver
 import zw.co.unipay.payments.card.CardPaymentDrivers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import java.io.Serializable
 
@@ -60,6 +62,9 @@ class CardPaymentActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme {
+                // Back is off, as where the payment flow shows this screen: it would close the screen
+                // without stopping the terminal, and an approval that followed would reach nobody.
+                BackHandler {}
                 CardPaymentScreen(
                     amount = amount,
                     currency = currency,
@@ -91,7 +96,7 @@ private val FAILED_STATES = setOf(
 )
 
 /** Payment flow states driven by hardware events. */
-private enum class FlowState {
+internal enum class FlowState {
     SELECT_NETWORK,
     WAITING_FOR_CARD,
     READING_CARD,
@@ -153,6 +158,11 @@ fun CardPaymentScreen(
     // agent must not do after a withdrawal nobody answered is hand over the cash.
     var reversalSent by remember { mutableStateOf(false) }
 
+    // What a Cancel has to know of the payment under way; see [resultAfterCancel].
+    var run by remember { mutableStateOf<CardRun?>(null) }
+    var isCancelling by remember { mutableStateOf(false) }
+    var bankIsOverdue by remember { mutableStateOf(false) }
+
     val displayAmount = formatMinor(currency, amount)
     val banking = transactionType.isBanking
 
@@ -164,9 +174,14 @@ fun CardPaymentScreen(
         }
         selectedNetwork = network
         reversalSent = false
+        bankIsOverdue = false
         flowState = FlowState.WAITING_FOR_CARD
         countdown = PaymentWaits.CARD_PRESENTATION_SECONDS
         statusMessage = "Tap or Insert Card"
+
+        val answer = CompletableDeferred<CardPaymentResult>()
+        val thisRun = CardRun(answer)
+        run = thisRun
 
         scope.launch {
             val thisAttempt = attempt
@@ -174,6 +189,8 @@ fun CardPaymentScreen(
             val result = terminal.processPayment(
                 if (transactionType.movesMoney) amount else 0L, network, currency, transactionType
             ) { update ->
+                thisRun.hasCard = true
+                if (update == CardFlowUpdate.ONLINE_AUTH) thisRun.bankWasAsked = true
                 if (attempt != thisAttempt) return@processPayment
                 when (update) {
                     CardFlowUpdate.CARD_DETECTED ->
@@ -186,7 +203,12 @@ fun CardPaymentScreen(
                         flowState = FlowState.ONLINE_AUTH
                 }
             }
-            if (attempt != thisAttempt) return@launch
+            answer.complete(result)
+            // A Cancel is waiting for this answer, and shows it itself.
+            if (attempt != thisAttempt || isCancelling) return@launch
+            // Shown from here on, so a later Cancel only leaves the screen.
+            run = null
+            errorMessage = null
             reversalSent = (result as? CardPaymentResult.Error)?.reversalSent == true
             handlePaymentResult(
                 result,
@@ -221,23 +243,43 @@ fun CardPaymentScreen(
     // Countdown timer while waiting for switch response
     LaunchedEffect(flowState) {
         if (flowState == FlowState.ONLINE_AUTH) {
+            bankIsOverdue = false
             switchCountdown = PaymentWaits.SWITCH_SECONDS
             while (switchCountdown > 0 && flowState == FlowState.ONLINE_AUTH) {
                 kotlinx.coroutines.delay(1000)
                 switchCountdown--
             }
+            kotlinx.coroutines.delay(PaymentWaits.SWITCH_GRACE_SECONDS * 1000L)
+            bankIsOverdue = true
         }
     }
 
     // Cancel hardware helper
     fun cancelHardwareAndClose() {
+        if (isCancelling) return
+        isCancelling = true
+        val waits = if (bankIsOverdue) CancelWaits(bankMillis = 0) else CancelWaits()
         scope.launch {
             // Whatever the terminal needs doing to stop looking for a card, it knows; this
             // screen only knows that the customer has gone.
-            try { resolveDriver().cancel() } catch (_: Exception) {}
-            kotlinx.coroutines.delay(300)
-            onPaymentComplete(CardPaymentResult.Cancelled)
-            onBack()
+            val result = resultAfterCancel({ resolveDriver().cancel() }, run, waits)
+            if (result == null) {
+                onPaymentComplete(CardPaymentResult.Cancelled)
+                onBack()
+                return@launch
+            }
+            isCancelling = false
+            run = null
+            reversalSent = (result as? CardPaymentResult.Error)?.reversalSent == true
+            handlePaymentResult(
+                result,
+                autoComplete = !banking,
+                onFlowState = { flowState = it },
+                onStatusMessage = { statusMessage = it },
+                onErrorMessage = { errorMessage = it },
+                onPaymentResult = { paymentResult = it },
+                onPaymentComplete = onPaymentComplete
+            )
         }
     }
 
@@ -280,7 +322,7 @@ fun CardPaymentScreen(
 
             // Status message
             Text(
-                text = when (flowState) {
+                text = if (isCancelling && flowState != FlowState.ONLINE_AUTH) "Cancelling..." else when (flowState) {
                     FlowState.SELECT_NETWORK -> "Select Card Type"
                     // No tap for banking: the driver reads chip or stripe only, so a customer
                     // told to tap would hold their card to a reader that is not listening.
@@ -510,8 +552,9 @@ fun CardPaymentScreen(
 
             // Cancel button. Not once approved: pressing it then reported Cancelled for a
             // transaction the bank had just authorised — for a withdrawal, money out of the
-            // customer's account with the till believing nothing happened.
-            if (flowState != FlowState.APPROVED) OutlinedButton(
+            // customer's account with the till believing nothing happened. Nor while the bank is
+            // asked, for the same reason; see [cancelOffered].
+            if (cancelOffered(flowState, isCancelling, bankIsOverdue)) OutlinedButton(
                 onClick = { cancelHardwareAndClose() },
                 modifier = Modifier
                     .fillMaxWidth()
