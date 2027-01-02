@@ -47,6 +47,8 @@ class CardPaymentActivity : ComponentActivity() {
         const val EXTRA_CURRENCY = "currency"
         /** A [CardTransactionType] name; a purchase when absent or unrecognised. */
         const val EXTRA_TRANSACTION_TYPE = "transaction_type"
+        /** The till's invoice or receipt number for the sale, if it has one yet. */
+        const val EXTRA_RECEIPT_NUMBER = "receipt_number"
         /** The [CardPaymentResult], on RESULT_OK. */
         const val EXTRA_RESULT = "payment_result"
     }
@@ -69,6 +71,7 @@ class CardPaymentActivity : ComponentActivity() {
                     amount = amount,
                     currency = currency,
                     transactionType = transactionType,
+                    receiptNumber = intent.getStringExtra(EXTRA_RECEIPT_NUMBER).orEmpty(),
                     onBack = { finish() },
                     onPaymentComplete = { result ->
                         val resultIntent = Intent().apply {
@@ -103,6 +106,8 @@ internal enum class FlowState {
     ENTER_PIN_ON_KEYPAD,
     PROCESSING,
     ONLINE_AUTH,
+    /** The bank has approved. The sale counts once the switch has confirmed it. */
+    CONFIRMING,
     APPROVED,
     DECLINED,
     ERROR,
@@ -126,6 +131,7 @@ fun CardPaymentScreen(
     currency: String = "ZWG",
     driver: CardPaymentDriver? = null,
     transactionType: CardTransactionType = CardTransactionType.PURCHASE,
+    receiptNumber: String = "",
     onBack: () -> Unit,
     onPaymentComplete: (CardPaymentResult) -> Unit
 ) {
@@ -179,28 +185,35 @@ fun CardPaymentScreen(
         countdown = PaymentWaits.CARD_PRESENTATION_SECONDS
         statusMessage = "Tap or Insert Card"
 
+        // Whatever an earlier run still says is not for this one, and its approval is not confirmed.
+        run?.leave()
+        val thisAttempt = ++attempt
         val answer = CompletableDeferred<CardPaymentResult>()
         val thisRun = CardRun(answer)
         run = thisRun
 
         scope.launch {
-            val thisAttempt = attempt
-            val terminal: CardPaymentDriver = resolveDriver()
-            val result = terminal.processPayment(
-                if (transactionType.movesMoney) amount else 0L, network, currency, transactionType
-            ) { update ->
-                thisRun.hasCard = true
-                if (update == CardFlowUpdate.ONLINE_AUTH) thisRun.bankWasAsked = true
-                if (attempt != thisAttempt) return@processPayment
-                when (update) {
-                    CardFlowUpdate.CARD_DETECTED ->
-                        flowState = FlowState.READING_CARD
-                    CardFlowUpdate.ENTER_PIN ->
-                        flowState = FlowState.ENTER_PIN_ON_KEYPAD
-                    CardFlowUpdate.PROCESSING ->
-                        flowState = FlowState.PROCESSING
-                    CardFlowUpdate.ONLINE_AUTH ->
-                        flowState = FlowState.ONLINE_AUTH
+            val result = payAndConfirm(
+                thisRun, receiptNumber,
+                onConfirming = { if (attempt == thisAttempt) flowState = FlowState.CONFIRMING },
+            ) {
+                val terminal: CardPaymentDriver = resolveDriver()
+                terminal.processPayment(
+                    if (transactionType.movesMoney) amount else 0L, network, currency, transactionType
+                ) { update ->
+                    thisRun.hasCard = true
+                    if (update == CardFlowUpdate.ONLINE_AUTH) thisRun.bankWasAsked = true
+                    if (attempt != thisAttempt) return@processPayment
+                    when (update) {
+                        CardFlowUpdate.CARD_DETECTED ->
+                            flowState = FlowState.READING_CARD
+                        CardFlowUpdate.ENTER_PIN ->
+                            flowState = FlowState.ENTER_PIN_ON_KEYPAD
+                        CardFlowUpdate.PROCESSING ->
+                            flowState = FlowState.PROCESSING
+                        CardFlowUpdate.ONLINE_AUTH ->
+                            flowState = FlowState.ONLINE_AUTH
+                    }
                 }
             }
             answer.complete(result)
@@ -231,6 +244,7 @@ fun CardPaymentScreen(
                 flowState = FlowState.TIMEOUT
                 statusMessage = "No card detected — timed out"
                 attempt++
+                run?.leave()
                 // The reader is still hunting for a card, and the screen has stopped waiting
                 // for one. Left running, a card presented late would authorise against a
                 // payment the cashier had already moved on from, and Retry would start a
@@ -250,6 +264,11 @@ fun CardPaymentScreen(
                 switchCountdown--
             }
             kotlinx.coroutines.delay(PaymentWaits.SWITCH_GRACE_SECONDS * 1000L)
+            bankIsOverdue = true
+        }
+        if (flowState == FlowState.CONFIRMING) {
+            bankIsOverdue = false
+            kotlinx.coroutines.delay(PaymentWaits.CONFIRM_SECONDS * 1000L)
             bankIsOverdue = true
         }
     }
@@ -331,6 +350,7 @@ fun CardPaymentScreen(
                     FlowState.ENTER_PIN_ON_KEYPAD -> "Enter PIN on Keypad"
                     FlowState.PROCESSING -> if (banking) "Processing..." else "Processing Payment..."
                     FlowState.ONLINE_AUTH -> "Waiting for bank response..."
+                    FlowState.CONFIRMING -> "Confirming payment..."
                     FlowState.APPROVED -> "Approved"
                     FlowState.DECLINED -> "Declined"
                     FlowState.ERROR -> "Error"
@@ -464,6 +484,18 @@ fun CardPaymentScreen(
                             "Contacting bank...",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    FlowState.CONFIRMING -> {
+                        Spacer(modifier = Modifier.height(32.dp))
+                        CircularProgressIndicator(modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
+                        // Said only when it takes long, which is when somebody starts to wonder.
+                        if (bankIsOverdue) Text(
+                            "The connection is slow. Wait for \"Approved\" before you hand over the goods.",
+                            textAlign = TextAlign.Center,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
 

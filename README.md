@@ -25,6 +25,22 @@ copies of a payment flow drift apart in exactly the places that cost money.
 Printing — the Bluetooth and Wi-Fi Direct transports, printer settings, ESC/POS and the setup
 screen — lives in the sibling `Printers` library (`../Printers`), which both hosts use directly.
 
+## When a card sale is approved
+
+The switch holds an approved purchase until the till says that it has the approval, and reverses it
+when it has not heard so within a minute. So the card screen shows "Approved" only after the switch
+has answered that the sale is completed. Between the two it shows "Confirming payment…" and asks every
+two seconds until there is an answer. That is normally over at once; it is there for a line that drops.
+
+The card screen and the mobile money dialog do this themselves. **A device library needs nothing for
+it**: its driver calls `SwitchIntegration.performOnlineAuthorisation` and returns its result, as ever.
+An application that calls a `CardPaymentDriver` without the card screen does not confirm, and the
+switch then counts a sale as completed once its answer has gone out. A switch that is too old to ask for
+a confirmation is not sent one.
+
+Give the payment its receipt number, as `PaymentConfig.receiptNumber` or, for `CardPaymentActivity`,
+`EXTRA_RECEIPT_NUMBER`. It goes with the sale to the switch and on to the merchant's settlement.
+
 ## Supporting a new terminal
 
 A terminal is its own library, beside [CS20](../CS20) (Ciontek) and [Z108](../Z108) (ZCS SmartPos).
@@ -64,5 +80,5 @@ which exposes this as `api`.
 The tests are the arithmetic, the wire formats and the rules that must not differ between makes of
 terminal: cash tender, EMV QR payloads, switch requests and reversals, the EMV tables and TLV data,
 the guarding and refusing card drivers, the `Terminals` registry, serial selection, the PIN
-encryption scheme and the identity snapshot. They need no device, and they are the ones worth
+encryption scheme, the identity snapshot, and when a card sale counts as approved. They need no device, and they are the ones worth
 running before anything reaches a counter.

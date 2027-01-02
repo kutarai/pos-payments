@@ -20,6 +20,7 @@ import zw.co.unipay.payments.model.Money
 import zw.co.unipay.payments.grpc.payment.MobileMoneyPaymentStatus
 import zw.co.unipay.payments.switching.SwitchClient
 import zw.co.unipay.payments.switching.SwitchRequests
+import zw.co.unipay.payments.switching.askUntilKnown
 import zw.co.unipay.payments.terminal.TerminalSnapshot
 
 import kotlinx.coroutines.CancellationException
@@ -45,6 +46,8 @@ sealed class MobileMoneyPaymentResult : Serializable {
 private enum class MobileMoneyFlowState {
     ENTERING_NUMBER,
     WAITING_CONFIRMATION,
+    /** The customer has paid. The sale counts once the switch has confirmed it. */
+    CONFIRMING,
     APPROVED,
     FAILED
 }
@@ -60,7 +63,8 @@ fun MobileMoneyPaymentDialog(
     identity: TerminalSnapshot,
     switchClient: SwitchClient,
     onResult: (MobileMoneyPaymentResult) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    receiptNumber: String = "",
 ) {
     var flowState by remember { mutableStateOf(MobileMoneyFlowState.ENTERING_NUMBER) }
     var mobileNumber by remember { mutableStateOf("") }
@@ -97,6 +101,7 @@ fun MobileMoneyPaymentDialog(
                     currency = amount.currency,
                     amountMinor = amount.cents,
                     mobileNumber = mobile,
+                    receiptNumber = receiptNumber,
                     latitude = 0.0,
                     longitude = 0.0,
                 )
@@ -113,7 +118,8 @@ fun MobileMoneyPaymentDialog(
                         // happens below, where nothing cancels it.
                         MobileMoneyPaymentStatus.MOBILE_CONFIRMED -> {
                             authorizationCode = update.authorizationCode.ifEmpty { null }
-                            flowState = MobileMoneyFlowState.APPROVED
+                            flowState = if (update.awaitsConfirmation) MobileMoneyFlowState.CONFIRMING
+                                else MobileMoneyFlowState.APPROVED
                         }
                         MobileMoneyPaymentStatus.MOBILE_DECLINED -> {
                             failureMessage = "Payment was declined"
@@ -132,6 +138,25 @@ fun MobileMoneyPaymentDialog(
                 // gRPC error — countdown handles the timeout transition
                 Log.e(MOBILE_MONEY_TAG, "Stream error (countdown still running): ref=$paymentReference", e)
             }
+        }
+    }
+
+    // Asked here and not in the stream's coroutine, for the reason below. It is asked for as long as
+    // the dialog is open: the customer has paid, and the merchant is paid once the switch has heard it.
+    var confirmationIsOverdue by remember { mutableStateOf(false) }
+    LaunchedEffect(flowState) {
+        if (flowState != MobileMoneyFlowState.CONFIRMING) return@LaunchedEffect
+        confirmationIsOverdue = false
+        launch {
+            delay(PaymentWaits.CONFIRM_SECONDS * 1000L)
+            confirmationIsOverdue = true
+        }
+        val ref = paymentReference
+        if (askUntilKnown { switchClient.confirmApproval(identity.deviceId.orEmpty(), ref) }) {
+            flowState = MobileMoneyFlowState.APPROVED
+        } else {
+            failureMessage = "The payment was not completed. Check with the provider before you take payment again. Reference $ref"
+            flowState = MobileMoneyFlowState.FAILED
         }
     }
 
@@ -304,6 +329,27 @@ fun MobileMoneyPaymentDialog(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Cancel") }
+                    }
+
+                    MobileMoneyFlowState.CONFIRMING -> {
+                        Spacer(modifier = Modifier.height(32.dp))
+                        CircularProgressIndicator()
+                        Text("Confirming payment...", style = MaterialTheme.typography.bodyLarge)
+                        if (confirmationIsOverdue) {
+                            Text(
+                                "The customer has paid, but the connection was lost before the payment was complete. " +
+                                    "Keep waiting, or write down the reference and ask your supervisor:\n$paymentReference",
+                                textAlign = TextAlign.Center,
+                                fontWeight = FontWeight.Bold
+                            )
+                            PaymentOutlinedButton(
+                                onClick = {
+                                    onResult(MobileMoneyPaymentResult.Timeout)
+                                    onDismiss()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Stop waiting") }
+                        }
                     }
 
                     MobileMoneyFlowState.APPROVED -> {

@@ -15,6 +15,7 @@ import zw.co.unipay.payments.switching.SwitchRequests
 import zw.co.unipay.payments.terminal.Endpoint
 import zw.co.unipay.payments.terminal.TerminalSnapshot
 import zw.co.unipay.payments.ui.mobileBalanceOf
+import zw.co.unipay.payments.switching.CardSale
 import zw.co.unipay.payments.switching.SwitchClient
 import zw.co.unipay.payments.switching.SwitchIntegration
 import zw.co.unipay.payments.ui.CardTransactionRequest
@@ -31,7 +32,9 @@ class BankingTransactionsTest {
 
     private val integration = SwitchIntegration(SwitchClient { null })
 
-    private fun request(type: CardTransactionType, amount: Long = 2_000L) =
+    private fun request(type: CardTransactionType, amount: Long = 2_000L) = authorisation(type, amount).transaction
+
+    private fun authorisation(type: CardTransactionType, amount: Long = 2_000L, sale: CardSale? = null) =
         integration.buildAuthorisationRequest(
             config = TerminalConfig(
                 terminalId = "TERM-42", merchantId = "MERCH-7", merchantName = "Agent 7",
@@ -44,7 +47,18 @@ class BankingTransactionsTest {
             cardEntryMode = "ICC",
             amount = amount,
             transactionType = type,
-        ).transaction
+            sale = sale,
+        )
+
+    /** Nobody confirms a withdrawal, whose money the till calls back itself when it hears nothing. */
+    @Test
+    fun `only a purchase on a screen that confirms is held until it is confirmed`() {
+        val sale = CardSale("RCT-00417")
+        assertTrue(authorisation(CardTransactionType.PURCHASE, sale = sale).confirmsApproval)
+        assertEquals("RCT-00417", authorisation(CardTransactionType.PURCHASE, sale = sale).transaction.invoiceNumber)
+        assertFalse(authorisation(CardTransactionType.PURCHASE).confirmsApproval)
+        assertFalse(authorisation(CardTransactionType.CASH_WITHDRAWAL, sale = sale).confirmsApproval)
+    }
 
     @Test
     fun `each type reaches the switch under the code it routes on`() {

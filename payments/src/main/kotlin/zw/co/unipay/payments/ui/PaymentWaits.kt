@@ -28,6 +28,15 @@ internal object PaymentWaits {
     const val SWITCH_GRACE_SECONDS = 5
 
     /**
+     * Waiting on the switch to confirm an approved sale, before the cashier may leave.
+     *
+     * It takes a moment, unless the line has dropped. It is asked until it answers, also after this,
+     * and whenever the line returns it has an answer: that the sale stands, or that it took too long
+     * and the money goes back.
+     */
+    const val CONFIRM_SECONDS = 15
+
+    /**
      * Waiting for a customer to present a card.
      *
      * The backstop, not the normal path: the driver has its own detect window and is expected

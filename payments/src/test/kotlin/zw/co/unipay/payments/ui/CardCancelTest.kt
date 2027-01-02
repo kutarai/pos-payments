@@ -26,12 +26,13 @@ class CardCancelTest {
     @Test
     fun `there is no Cancel while the bank is asked, nor once it has approved`() {
         assertFalse(cancelOffered(FlowState.ONLINE_AUTH, isCancelling = false, bankIsOverdue = false))
+        assertFalse(cancelOffered(FlowState.CONFIRMING, isCancelling = false, bankIsOverdue = false))
         assertFalse(cancelOffered(FlowState.APPROVED, isCancelling = false, bankIsOverdue = false))
     }
 
     @Test
     fun `at every other moment there is`() {
-        (FlowState.entries - FlowState.ONLINE_AUTH - FlowState.APPROVED).forEach {
+        (FlowState.entries - FlowState.ONLINE_AUTH - FlowState.CONFIRMING - FlowState.APPROVED).forEach {
             assertTrue("$it", cancelOffered(it, isCancelling = false, bankIsOverdue = false))
         }
     }
@@ -44,6 +45,7 @@ class CardCancelTest {
     @Test
     fun `a terminal that never answers does not hold the till for ever`() {
         assertTrue(cancelOffered(FlowState.ONLINE_AUTH, isCancelling = false, bankIsOverdue = true))
+        assertTrue(cancelOffered(FlowState.CONFIRMING, isCancelling = false, bankIsOverdue = true))
     }
 
     // ── What a Cancel ends in ───────────────────────────────────

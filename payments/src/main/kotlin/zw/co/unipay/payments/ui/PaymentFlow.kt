@@ -121,6 +121,7 @@ fun PaymentFlow(
         PaymentStep.Card -> CardPaymentStep(
             amountCents = amount.cents,
             currency = amount.currency,
+            receiptNumber = config.receiptNumber,
             driver = cardDriver,
             onSwitchToCash = { screen = PaymentStep.Cash },
             onResult = ::finish,
@@ -165,6 +166,7 @@ fun PaymentFlow(
         PaymentStep.MobileMoney -> MobileMoneyPaymentDialog(
             amount = amount,
             identity = config.identity,
+            receiptNumber = config.receiptNumber,
             switchClient = switchClient,
             onResult = { result ->
                 when (result) {
@@ -348,6 +350,7 @@ internal fun firstStep(start: PaymentStart?, cardPaymentEnabled: Boolean, electr
 private fun CardPaymentStep(
     amountCents: Long,
     currency: String,
+    receiptNumber: String,
     driver: CardPaymentDriver,
     onSwitchToCash: () -> Unit,
     onResult: (PaymentOutcome) -> Unit,
@@ -372,6 +375,7 @@ private fun CardPaymentStep(
         amount = amountCents,
         currency = currency,
         driver = driver,
+        receiptNumber = receiptNumber,
         onBack = { onResult(PaymentOutcome.Cancelled) },
         onPaymentComplete = { result ->
             when (result) {

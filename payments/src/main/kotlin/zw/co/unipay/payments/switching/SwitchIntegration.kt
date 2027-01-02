@@ -87,12 +87,13 @@ class SwitchIntegration(
         amount: Long,
         transactionType: CardTransactionType = CardTransactionType.PURCHASE,
     ): OnlineProcResult {
+        val sale = CardSale.current
         // Outside the try, so a failure can still say which exchange it was reversing.
         var request: AcceptorAuthorisationRequest? = null
         return try {
             request = buildAuthorisationRequest(
                 terminalConfig, emvTlvData, pan, encryptedPinBlock, dukptKsn, cardEntryMode, amount,
-                transactionType,
+                transactionType, sale,
             )
 
             Log.d(TAG, "Authorisation request: PAN=${maskPan(pan)}, " +
@@ -118,6 +119,13 @@ class SwitchIntegration(
                 "authCode=${response.result.authorisationCode}, " +
                 "emvResponseCode=${response.result.emvResponseCode}, " +
                 "message=${response.displayMessage}")
+
+            if (response.awaitsConfirmation && response.result.response == ResponseCode.APPR) {
+                val exchangeId = request.header.exchangeId
+                sale?.isCompleted = {
+                    askUntilKnown { switchClient.confirmApproval(terminalConfig.deviceId, exchangeId) }
+                }
+            }
 
             mapResponse(response)
 
@@ -196,6 +204,7 @@ class SwitchIntegration(
         cardEntryMode: String?,
         amount: Long,
         transactionType: CardTransactionType = CardTransactionType.PURCHASE,
+        sale: CardSale? = null,
     ): AcceptorAuthorisationRequest {
         val exchangeId = UUID.randomUUID().toString()
         val now = Instant.now().toString()
@@ -251,6 +260,8 @@ class SwitchIntegration(
         }
 
         return AcceptorAuthorisationRequest.newBuilder().apply {
+            confirmsApproval = sale != null && transactionType == CardTransactionType.PURCHASE
+
             header = MessageHeader.newBuilder().apply {
                 messageFunction = "AUTQ"
                 protocolVersion = "14.0"
@@ -310,6 +321,7 @@ class SwitchIntegration(
                 this.transactionType = transactionType.switchCode
                 transactionDateTime = now
                 transactionReference = transactionRef
+                invoiceNumber = sale?.receiptNumber.orEmpty()
                 currency = currencyNumeric
                 // A balance enquiry moves nothing. Zero rather than whatever the caller held, so
                 // a stale amount can never reach the bank looking like a debit.

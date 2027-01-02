@@ -2,6 +2,7 @@ package zw.co.unipay.payments.ui
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -13,6 +14,16 @@ internal class CardRun(
     @Volatile var hasCard = false
     /** From here on the customer may be charged, whatever the screen says. */
     @Volatile var bankWasAsked = false
+    /** The bank has approved, and the switch is asked whether the sale stands. */
+    @Volatile var isConfirming = false
+
+    private val leaving = Job()
+    /** Completed once the cashier no longer waits: an approval is not confirmed after that. */
+    val left: Job get() = leaving
+
+    fun leave() {
+        leaving.complete()
+    }
 }
 
 /** How long Cancel waits for the terminal to say how the payment ended. */
@@ -23,6 +34,8 @@ internal class CancelWaits(
     val cardMillis: Long = 3_000,
     /** The bank has been asked: until its answer is due. */
     val bankMillis: Long = (PaymentWaits.SWITCH_SECONDS + PaymentWaits.SWITCH_GRACE_SECONDS) * 1_000L,
+    /** The cashier stops waiting for the confirmation: until the asking has stopped. */
+    val leavingMillis: Long = 1_000,
 )
 
 /** Without the words that the screen takes for a payment that did not happen and offers to retry. */
@@ -32,14 +45,14 @@ internal const val BANK_HAS_NOT_ANSWERED =
 /**
  * Whether the cashier can press Cancel.
  *
- * Not while the bank is asked: nothing the till does then takes the question back, and an approval
- * that arrived after a Cancel was lost - the customer charged, the till saying "cancelled". Not once
- * approved either, for the same reason. Again once the answer is [bankIsOverdue], so that a terminal
- * that never comes back does not hold the till.
+ * Not while the bank is asked, nor while its approval is confirmed: nothing the till does then takes
+ * the question back, and an approval that arrived after a Cancel was lost - the customer charged, the
+ * till saying "cancelled". Not once approved either, for the same reason. Again once the answer is
+ * [bankIsOverdue], so that a terminal that never comes back does not hold the till.
  */
 internal fun cancelOffered(state: FlowState, isCancelling: Boolean, bankIsOverdue: Boolean): Boolean = when {
     isCancelling || state == FlowState.APPROVED -> false
-    state == FlowState.ONLINE_AUTH -> bankIsOverdue
+    state == FlowState.ONLINE_AUTH || state == FlowState.CONFIRMING -> bankIsOverdue
     else -> true
 }
 
@@ -70,6 +83,11 @@ internal suspend fun resultAfterCancel(
         while (!run.answer.isCompleted && !run.bankWasAsked) delay(20)
     }
     if (run.bankWasAsked) withTimeoutOrNull(waits.bankMillis) { run.answer.join() }
+
+    // Nobody waits any more, so an approval that comes now must not be confirmed. One that is being
+    // confirmed ends at once, and says whether the switch had answered.
+    run.leave()
+    if (run.isConfirming) withTimeoutOrNull(waits.leavingMillis) { run.answer.join() }
 
     val result = if (run.answer.isCompleted) run.answer.await() else null
     return when {

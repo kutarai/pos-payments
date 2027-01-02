@@ -60,6 +60,7 @@ class SwitchRequestsTest {
             currency = "USD",
             amountMinor = 500,
             mobileNumber = "0771234567",
+            receiptNumber = "RCT-00417",
             latitude = 0.0,
             longitude = 0.0,
         )
@@ -68,6 +69,8 @@ class SwitchRequestsTest {
         assertEquals("TERM-42", request.terminalId)
         assertEquals("SN-123", request.serialNumber)
         assertEquals("0771234567", request.mobileNumber)
+        assertEquals("RCT-00417", request.invoiceNumber)
+        assertTrue(request.confirmsApproval)
     }
 
     @Test
@@ -75,7 +78,7 @@ class SwitchRequestsTest {
         val unassigned = provisioned.copy(terminalId = null)
 
         val qr = SwitchRequests.qr(unassigned, "QR1", "USD", 100, "payload", "RCT-1", 0.0, 0.0)
-        val mobile = SwitchRequests.mobileMoney(unassigned, "MOB1", "USD", 100, "0771234567", 0.0, 0.0)
+        val mobile = SwitchRequests.mobileMoney(unassigned, "MOB1", "USD", 100, "0771234567", "RCT-1", 0.0, 0.0)
 
         // Empty, because the switch resolves the bank's number from the device id. Filling this
         // with the device id or the serial is how the two identifiers got conflated before.

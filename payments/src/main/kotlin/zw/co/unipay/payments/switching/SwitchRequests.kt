@@ -79,6 +79,7 @@ object SwitchRequests {
         currency: String,
         amountMinor: Long,
         mobileNumber: String,
+        receiptNumber: String,
         latitude: Double,
         longitude: Double,
     ): MobileMoneyPaymentRequest = MobileMoneyPaymentRequest.newBuilder()
@@ -90,6 +91,9 @@ object SwitchRequests {
         .setCurrency(currency)
         .setAmount(amountMinor)
         .setMobileNumber(mobileNumber)
+        .setInvoiceNumber(receiptNumber)
+        // Whoever sends this shows the payment as approved only once the switch has confirmed it.
+        .setConfirmsApproval(true)
         .setLatitude(latitude)
         .setLongitude(longitude)
         .build()

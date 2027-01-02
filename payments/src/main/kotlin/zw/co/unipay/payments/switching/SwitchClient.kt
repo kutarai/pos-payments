@@ -7,6 +7,7 @@ import zw.co.unipay.payments.grpc.payment.AcceptorAuthorisationRequest
 import zw.co.unipay.payments.grpc.payment.AcceptorAuthorisationResponse
 import zw.co.unipay.payments.grpc.payment.AcceptorReversalRequest
 import zw.co.unipay.payments.grpc.payment.AcceptorReversalResponse
+import zw.co.unipay.payments.grpc.payment.ConfirmApprovalRequest
 import zw.co.unipay.payments.grpc.payment.PaymentServiceGrpc
 import zw.co.unipay.payments.grpc.payment.PaymentServiceGrpcKt
 import zw.co.unipay.payments.grpc.payment.MobileMoneyBankingRequest
@@ -16,6 +17,7 @@ import zw.co.unipay.payments.grpc.payment.CryptoPaymentRequest
 import zw.co.unipay.payments.grpc.payment.CryptoPaymentUpdate
 import zw.co.unipay.payments.grpc.payment.QrPaymentRequest
 import zw.co.unipay.payments.grpc.payment.QrPaymentUpdate
+import zw.co.unipay.payments.grpc.payment.SaleOutcome
 import zw.co.unipay.payments.grpc.terminal.HeartbeatRequest
 import zw.co.unipay.payments.grpc.terminal.HeartbeatResponse
 import zw.co.unipay.payments.grpc.terminal.RegisterQrSigningKeyRequest
@@ -42,6 +44,8 @@ class SwitchClient(private val endpointProvider: () -> Endpoint?) {
         // countdown the cashier was watching had finished.
         private const val AUTHORISE_DEADLINE_SECONDS = 30L
         private const val MANAGEMENT_DEADLINE_SECONDS = 15L
+        // Short, because it is asked again: on a line that has died, the next try opens a new one.
+        private const val CONFIRM_DEADLINE_SECONDS = 5L
     }
 
     private var currentEndpoint: Endpoint? = null
@@ -102,6 +106,21 @@ class SwitchClient(private val endpointProvider: () -> Endpoint?) {
         return paymentStub()
             .withDeadlineAfter(AUTHORISE_DEADLINE_SECONDS, TimeUnit.SECONDS)
             .authorise(request)
+    }
+
+    /**
+     * Tells the switch that this till has the approval of a sale, and asks whether the sale is
+     * completed. [exchangeId] is the authorisation's, or a mobile money payment's reference. Can be
+     * asked again and again, and can be cancelled.
+     */
+    suspend fun confirmApproval(deviceId: String, exchangeId: String): SaleOutcome {
+        Log.d(TAG, "Confirming approval: exchangeId=$exchangeId")
+        return paymentCoroutineStub()
+            .withDeadlineAfter(CONFIRM_DEADLINE_SECONDS, TimeUnit.SECONDS)
+            .confirmApproval(
+                ConfirmApprovalRequest.newBuilder().setDeviceId(deviceId).setExchangeId(exchangeId).build()
+            )
+            .outcome
     }
 
     /**
